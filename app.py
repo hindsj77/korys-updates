@@ -3,7 +3,9 @@ import os
 import re
 import secrets
 import sqlite3
+from datetime import datetime, timezone
 from functools import wraps
+from zoneinfo import ZoneInfo
 
 import requests
 from flask import Flask, abort, g, redirect, render_template, request, session, url_for
@@ -15,6 +17,7 @@ app.config.update(SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True, SES
 ADMIN_PASSWORD = os.environ["ADMIN_PASSWORD"]
 BASE_URL = os.environ.get("BASE_URL", "http://localhost:5000").rstrip("/")
 DB_PATH = os.environ.get("DB_PATH", "subscribers.db")
+APP_TZ = ZoneInfo(os.environ.get("APP_TZ", "America/Chicago"))
 TWILIO_SID = os.environ.get("TWILIO_ACCOUNT_SID", "")
 TWILIO_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "")
 TWILIO_FROM = os.environ.get("TWILIO_FROM_NUMBER", "")
@@ -22,6 +25,17 @@ SENDGRID_KEY = os.environ.get("SENDGRID_API_KEY", "")
 FROM_EMAIL = os.environ.get("FROM_EMAIL", "updates@kkupdates.com")
 FROM_NAME = os.environ.get("FROM_NAME", "Kory Updates")
 EMAIL_SUBJECT = os.environ.get("EMAIL_SUBJECT", "An Update on Kory")
+CORTEX_MODEL = os.environ.get("CORTEX_MODEL", "llama3.1-70b")
+
+WINDOWS = {
+    "1": ("Last 24 hours", "-24 hours"),
+    "3": ("Last 3 days", "-3 days"),
+    "7": ("Last 7 days", "-7 days"),
+    "14": ("Last 14 days", "-14 days"),
+    "30": ("Last 30 days", "-30 days"),
+    "all": ("Everything so far", None),
+}
+SUMMARY_CACHE = {}
 
 
 def get_db():
@@ -54,9 +68,27 @@ def init_db():
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS updates (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                body TEXT NOT NULL,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
 
 
 init_db()
+
+
+@app.template_filter("local")
+def local_time(value):
+    try:
+        dt = datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+        return dt.astimezone(APP_TZ).strftime("%b %d, %Y %I:%M %p")
+    except (TypeError, ValueError):
+        return value or ""
 
 
 def normalize(channel, raw):
@@ -108,6 +140,41 @@ def send_email(to, body, token):
     r.raise_for_status()
 
 
+def summarize_with_cortex(updates):
+    """Return a summary string, or None if Cortex isn't configured or the call fails."""
+    needed = ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_PASSWORD", "SNOWFLAKE_WAREHOUSE")
+    if not all(os.environ.get(k) for k in needed):
+        return None
+    lines = [f"[{local_time(u['created_at'])}] {u['body']}" for u in updates]
+    text = "\n\n".join(lines)[:20000]
+    prompt = (
+        "You are helping family and friends catch up on updates about a loved one named Kory "
+        "who is seriously ill. Below are updates written by his family, oldest first. Write a "
+        "short, warm, plain-language summary of what has happened, in date order. Use only "
+        "information stated in the updates. Do not add medical advice, predictions, or details "
+        "that are not stated. If something is unclear, say so. Keep it under 250 words.\n\n"
+        "UPDATES:\n" + text
+    )
+    try:
+        import snowflake.connector
+
+        conn = snowflake.connector.connect(
+            account=os.environ["SNOWFLAKE_ACCOUNT"],
+            user=os.environ["SNOWFLAKE_USER"],
+            password=os.environ["SNOWFLAKE_PASSWORD"],
+            warehouse=os.environ["SNOWFLAKE_WAREHOUSE"],
+            role=os.environ.get("SNOWFLAKE_ROLE") or None,
+        )
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT SNOWFLAKE.CORTEX.COMPLETE(%s, %s)", (CORTEX_MODEL, prompt))
+            return cur.fetchone()[0]
+        finally:
+            conn.close()
+    except Exception:
+        return None
+
+
 @app.get("/privacy")
 def privacy():
     return render_template("privacy.html")
@@ -121,6 +188,41 @@ def terms():
 @app.get("/")
 def signup():
     return render_template("signup.html", error=None, done=request.args.get("done"))
+
+
+@app.get("/howskory")
+def howskory():
+    choice = request.args.get("window")
+    if choice not in WINDOWS:
+        return render_template("howskory.html", windows=WINDOWS, choice=None)
+    label, offset = WINDOWS[choice]
+    db = get_db()
+    if offset:
+        rows = db.execute(
+            "SELECT id, body, created_at FROM updates WHERE created_at >= datetime('now', ?) ORDER BY created_at ASC, id ASC",
+            (offset,),
+        ).fetchall()
+    else:
+        rows = db.execute("SELECT id, body, created_at FROM updates ORDER BY created_at ASC, id ASC").fetchall()
+    if not rows:
+        return render_template("howskory.html", windows=WINDOWS, choice=choice, label=label, summary=None, count=0)
+    key = (choice, rows[-1]["id"], len(rows))
+    summary = SUMMARY_CACHE.get(key)
+    if summary is None:
+        summary = summarize_with_cortex(rows)
+        if summary:
+            if len(SUMMARY_CACHE) > 50:
+                SUMMARY_CACHE.clear()
+            SUMMARY_CACHE[key] = summary
+    return render_template(
+        "howskory.html",
+        windows=WINDOWS,
+        choice=choice,
+        label=label,
+        summary=summary,
+        count=len(rows),
+        updates=list(reversed(rows)) if not summary else None,
+    )
 
 
 @app.post("/subscribe")
@@ -156,14 +258,17 @@ def admin():
         return render_template("admin.html", logged_in=False, error="Wrong password."), 401
     if not session.get("admin"):
         return render_template("admin.html", logged_in=False, error=None)
-    subscribers = get_db().execute(
-        "SELECT name, channel, contact, active, created_at FROM subscribers ORDER BY created_at DESC"
+    db = get_db()
+    updates = db.execute("SELECT id, body, created_at FROM updates ORDER BY created_at DESC, id DESC").fetchall()
+    subscribers = db.execute(
+        "SELECT id, name, channel, contact, active, created_at FROM subscribers ORDER BY created_at DESC, id DESC"
     ).fetchall()
     return render_template(
         "admin.html",
         logged_in=True,
         error=None,
         result=request.args.get("result"),
+        updates=updates,
         subscribers=subscribers,
     )
 
@@ -180,9 +285,10 @@ def send():
     message = request.form.get("message", "").strip()
     if not message:
         return redirect(url_for("admin"))
-    rows = get_db().execute(
-        "SELECT channel, contact, unsub_token FROM subscribers WHERE active = 1"
-    ).fetchall()
+    db = get_db()
+    db.execute("INSERT INTO updates (body) VALUES (?)", (message,))
+    db.commit()
+    rows = db.execute("SELECT channel, contact, unsub_token FROM subscribers WHERE active = 1").fetchall()
     sent = failed = 0
     for row in rows:
         try:
@@ -194,6 +300,25 @@ def send():
         except Exception:
             failed += 1
     return redirect(url_for("admin", result=f"Sent {sent}, failed {failed}."))
+
+
+@app.post("/admin/delete-update/<int:update_id>")
+@admin_required
+def delete_update(update_id):
+    db = get_db()
+    db.execute("DELETE FROM updates WHERE id = ?", (update_id,))
+    db.commit()
+    SUMMARY_CACHE.clear()
+    return redirect(url_for("admin", result="Update deleted."))
+
+
+@app.post("/admin/delete-subscriber/<int:subscriber_id>")
+@admin_required
+def delete_subscriber(subscriber_id):
+    db = get_db()
+    db.execute("DELETE FROM subscribers WHERE id = ?", (subscriber_id,))
+    db.commit()
+    return redirect(url_for("admin", result="Subscriber deleted."))
 
 
 @app.get("/unsubscribe/<token>")

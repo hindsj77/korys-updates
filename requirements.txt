@@ -1,3 +1,5 @@
 flask
 gunicorn
 requests
+snowflake-connector-python
+tzdata
