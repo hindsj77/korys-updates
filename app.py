@@ -20,7 +20,8 @@ TWILIO_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "")
 TWILIO_FROM = os.environ.get("TWILIO_FROM_NUMBER", "")
 SENDGRID_KEY = os.environ.get("SENDGRID_API_KEY", "")
 FROM_EMAIL = os.environ.get("FROM_EMAIL", "updates@kkupdates.com")
-EMAIL_SUBJECT = os.environ.get("EMAIL_SUBJECT", "An update from the family")
+FROM_NAME = os.environ.get("FROM_NAME", "Kory Updates")
+EMAIL_SUBJECT = os.environ.get("EMAIL_SUBJECT", "An Update on Kory")
 
 
 def get_db():
@@ -98,7 +99,7 @@ def send_email(to, body, token):
         headers={"Authorization": f"Bearer {SENDGRID_KEY}"},
         json={
             "personalizations": [{"to": [{"email": to}]}],
-            "from": {"email": FROM_EMAIL},
+            "from": {"email": FROM_EMAIL, "name": FROM_NAME},
             "subject": EMAIL_SUBJECT,
             "content": [{"type": "text/plain", "value": text}],
         },
