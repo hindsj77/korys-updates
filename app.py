@@ -128,9 +128,11 @@ def subscribe():
     channel = request.form.get("channel")
     name = request.form.get("name", "").strip()[:100]
     contact = normalize(channel, request.form.get("contact", "")) if channel in ("sms", "email") else None
-    if not contact:
+    if not name or not contact:
         return render_template(
-            "signup.html", error="Please enter a valid phone number or email address.", done=None
+            "signup.html",
+            error="Please enter your name and a valid phone number or email address.",
+            done=None,
         ), 400
     db = get_db()
     db.execute(
@@ -154,7 +156,16 @@ def admin():
         return render_template("admin.html", logged_in=False, error="Wrong password."), 401
     if not session.get("admin"):
         return render_template("admin.html", logged_in=False, error=None)
-    return render_template("admin.html", logged_in=True, error=None, result=request.args.get("result"))
+    subscribers = get_db().execute(
+        "SELECT name, channel, contact, active, created_at FROM subscribers ORDER BY created_at DESC"
+    ).fetchall()
+    return render_template(
+        "admin.html",
+        logged_in=True,
+        error=None,
+        result=request.args.get("result"),
+        subscribers=subscribers,
+    )
 
 
 @app.post("/admin/logout")
