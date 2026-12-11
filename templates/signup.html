@@ -19,8 +19,9 @@
   {% if done %}<p class="done">Thank you. You're signed up.</p>{% endif %}
   {% if error %}<p class="error">{{ error }}</p>{% endif %}
   <form method="post" action="{{ url_for('subscribe') }}">
-    <label>Name (optional)</label>
-    <input type="text" name="name" maxlength="100">
+    <label>Name</label>
+    <input type="text" name="name" maxlength="100" required>
+
     <label>How would you like to receive updates?</label>
     <label><input type="radio" name="channel" value="sms" checked> Text message</label>
     <label><input type="radio" name="channel" value="email"> Email</label>
@@ -29,5 +30,7 @@
     <button type="submit">Sign up</button>
   </form>
   <p class="fine-print">By signing up, you agree to receive occasional updates by the method you chose. Text message and data rates may apply. Reply STOP to any text to opt out, or use the unsubscribe link in any email. See our <a href="{{ url_for('privacy') }}">Privacy Policy</a> and <a href="{{ url_for('terms') }}">Terms</a>.</p>
+  <hr>
+  <h2><a href="{{ url_for('howskory') }}">How's Kory?</a></h2>
 </body>
 </html>

@@ -5,10 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Send Update</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 16px; color: #222; }
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 16px; color: #222; }
     input[type=password] { width: 100%; padding: 10px; font-size: 16px; box-sizing: border-box; }
     textarea { width: 100%; height: 200px; padding: 10px; font-size: 16px; box-sizing: border-box; }
     button { margin-top: 12px; padding: 10px 18px; font-size: 16px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ddd; vertical-align: top; }
+    td form { display: inline; }
+    td button { margin: 0; padding: 4px 10px; font-size: 13px; }
+    .update { border-bottom: 1px solid #ddd; padding: 10px 0; }
+    .update small { color: #666; }
+    .update p { white-space: pre-wrap; margin: 4px 0; }
     .error { color: #b00020; }
     .result { color: #1b5e20; }
   </style>
@@ -28,6 +35,49 @@
       <textarea name="message" required placeholder="Type the update here..."></textarea>
       <button type="submit">Send to all subscribers</button>
     </form>
+
+    <h2>Updates ({{ updates|length }})</h2>
+    {% if updates %}
+      {% for u in updates %}
+      <div class="update">
+        <small>{{ u['created_at']|local }}</small>
+        <p>{{ u['body'] }}</p>
+        <form method="post" action="{{ url_for('delete_update', update_id=u['id']) }}" onsubmit="return confirm('Delete this update? This cannot be undone.');">
+          <button type="submit">Delete</button>
+        </form>
+      </div>
+      {% endfor %}
+    {% else %}
+      <p>No updates sent yet.</p>
+    {% endif %}
+
+    <h2>Subscribers ({{ subscribers|length }})</h2>
+    {% if subscribers %}
+    <table>
+      <thead>
+        <tr><th>Name</th><th>Method</th><th>Contact</th><th>Status</th><th>Signed up</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for s in subscribers %}
+        <tr>
+          <td>{{ s['name'] or '' }}</td>
+          <td>{{ 'Text' if s['channel'] == 'sms' else 'Email' }}</td>
+          <td>{{ s['contact'] }}</td>
+          <td>{{ 'Active' if s['active'] else 'Opted out' }}</td>
+          <td>{{ s['created_at']|local }}</td>
+          <td>
+            <form method="post" action="{{ url_for('delete_subscriber', subscriber_id=s['id']) }}" onsubmit="return confirm('Remove this subscriber? This cannot be undone.');">
+              <button type="submit">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p>No subscribers yet.</p>
+    {% endif %}
+
     <form method="post" action="{{ url_for('logout') }}">
       <button type="submit">Log out</button>
     </form>
