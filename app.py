@@ -169,17 +169,21 @@ def admin_required(view):
     return wrapper
 
 
-def send_sms(to, body):
+def twilio_send(to, body):
     r = requests.post(
         f"https://api.twilio.com/2010-04-01/Accounts/{TWILIO_SID}/Messages.json",
         auth=(TWILIO_SID, TWILIO_TOKEN),
-        data={"From": TWILIO_FROM, "To": to, "Body": f"An update on Kory: {body}\n\nReply STOP to opt out."},
+        data={"From": TWILIO_FROM, "To": to, "Body": body},
         timeout=15,
     )
     r.raise_for_status()
 
 
-def send_email(to, body, token):
+def send_sms(to, body):
+    twilio_send(to, f"An update on Kory: {body}\n\nReply STOP to opt out.")
+
+
+def send_email(to, body, token, subject=None):
     text = f"{body}\n\n---\nTo stop receiving these updates: {BASE_URL}/unsubscribe/{token}"
     r = requests.post(
         "https://api.sendgrid.com/v3/mail/send",
@@ -187,12 +191,33 @@ def send_email(to, body, token):
         json={
             "personalizations": [{"to": [{"email": to}]}],
             "from": {"email": FROM_EMAIL, "name": FROM_NAME},
-            "subject": EMAIL_SUBJECT,
+            "subject": subject or EMAIL_SUBJECT,
             "content": [{"type": "text/plain", "value": text}],
         },
         timeout=15,
     )
     r.raise_for_status()
+
+
+def send_welcome(channel, contact, name, token):
+    try:
+        if channel == "sms":
+            twilio_send(
+                contact,
+                "Welcome to Kory's Updates! You'll get occasional updates from Kory's family. "
+                "Msg & data rates may apply. Reply STOP to opt out, HELP for help.",
+            )
+        else:
+            send_email(
+                contact,
+                f"Hi {name},\n\nWelcome to Kory's Updates. You'll receive updates from Kory's family "
+                f"here as they come in. You can catch up on past updates any time at {BASE_URL}/howskory.\n\n"
+                "Thank you for being part of this.",
+                token,
+                subject="Welcome to Kory's Updates",
+            )
+    except Exception:
+        pass
 
 
 def summarize_with_cortex(updates):
@@ -294,6 +319,10 @@ def subscribe():
             done=None,
         ), 400
     db = get_db()
+    existing = db.execute(
+        "SELECT active FROM subscribers WHERE channel = ? AND contact = ?", (channel, contact)
+    ).fetchone()
+    is_new_signup = existing is None or not existing["active"]
     db.execute(
         """
         INSERT INTO subscribers (channel, contact, name, unsub_token, active)
@@ -303,6 +332,11 @@ def subscribe():
         (channel, contact, name, secrets.token_urlsafe(24)),
     )
     db.commit()
+    if is_new_signup:
+        token = db.execute(
+            "SELECT unsub_token FROM subscribers WHERE channel = ? AND contact = ?", (channel, contact)
+        ).fetchone()[0]
+        send_welcome(channel, contact, name, token)
     return redirect(url_for("signup", done=1))
 
 
