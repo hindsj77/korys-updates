@@ -40,13 +40,13 @@ button {
   padding: 12px 22px;
   font-size: 16px;
   color: #fff;
-  background: #b8683a;
+  background: #7a1f2b;
   border: none;
   border-radius: 8px;
   cursor: pointer;
 }
-button:hover { background: #9d5530; }
-a { color: #9d5530; }
+button:hover { background: #5c1620; }
+a { color: #7a1f2b; }
 hr { border: none; border-top: 1px solid #eadfd2; margin: 26px 0 16px; }
 .error { color: #b00020; font-family: system-ui, sans-serif; }
 .done { color: #2e6b3a; font-family: system-ui, sans-serif; }
