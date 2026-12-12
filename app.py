@@ -37,6 +37,44 @@ WINDOWS = {
 }
 SUMMARY_CACHE = {}
 
+HISTORY = [
+    (
+        "2023-12-01 12:00:00",
+        "About 3 years ago",
+        "Kory was diagnosed with stage 0-1 melanoma behind his ear. It was removed with good margins, and no cancer was found in his lymph nodes.",
+    ),
+    (
+        "2023-12-02 12:00:00",
+        "Since then",
+        "Kory continued skin checks every 3 to 6 months after the initial melanoma.",
+    ),
+    (
+        "2026-10-15 12:00:00",
+        "October 2026",
+        "Kory began having severe back pain. Shortly afterward, a lump was found on his back.",
+    ),
+    (
+        "2026-11-10 12:00:00",
+        "November 10, 2026",
+        "Kory had a biopsy of the lump. The dermatologist said it was melanoma and sent it to pathology. Meanwhile, more tumors were found in other areas.",
+    ),
+    (
+        "2026-11-13 12:00:00",
+        "November 13, 2026",
+        "Pathology confirmed stage 4 metastatic melanoma.",
+    ),
+    (
+        "2026-11-18 12:00:00",
+        "November 18, 2026",
+        "Kory met with his oncologist to discuss immunotherapy treatment. MRI and PET/CT scans found numerous tumors and affected lymph nodes.",
+    ),
+    (
+        "2026-12-03 12:00:00",
+        "December 3, 2026",
+        "Kory started immunotherapy. The treatment schedule is Yervoy and Opdivo every 3 weeks for 12 weeks. After 12 weeks, it will be Opdivo every 2 weeks until remission is reached.",
+    ),
+]
+
 
 def get_db():
     if "db" not in g:
@@ -79,7 +117,24 @@ def init_db():
         )
 
 
+def migrate_and_seed():
+    with sqlite3.connect(DB_PATH) as conn:
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(updates)")]
+        if "date_label" not in cols:
+            conn.execute("ALTER TABLE updates ADD COLUMN date_label TEXT")
+        conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+        if conn.execute("SELECT 1 FROM meta WHERE key = 'history_seeded'").fetchone():
+            return
+        for created_at, label, body in HISTORY:
+            conn.execute(
+                "INSERT INTO updates (body, created_at, date_label) VALUES (?, ?, ?)",
+                (body, created_at, label),
+            )
+        conn.execute("INSERT INTO meta (key, value) VALUES ('history_seeded', '1')")
+
+
 init_db()
+migrate_and_seed()
 
 
 @app.template_filter("local")
@@ -118,7 +173,7 @@ def send_sms(to, body):
     r = requests.post(
         f"https://api.twilio.com/2010-04-01/Accounts/{TWILIO_SID}/Messages.json",
         auth=(TWILIO_SID, TWILIO_TOKEN),
-        data={"From": TWILIO_FROM, "To": to, "Body": f"{body}\n\nReply STOP to opt out."},
+        data={"From": TWILIO_FROM, "To": to, "Body": f"An update on Kory: {body}\n\nReply STOP to opt out."},
         timeout=15,
     )
     r.raise_for_status()
@@ -145,7 +200,7 @@ def summarize_with_cortex(updates):
     needed = ("SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER", "SNOWFLAKE_PASSWORD", "SNOWFLAKE_WAREHOUSE")
     if not all(os.environ.get(k) for k in needed):
         return None
-    lines = [f"[{local_time(u['created_at'])}] {u['body']}" for u in updates]
+    lines = [f"[{u['date_label'] or local_time(u['created_at'])}] {u['body']}" for u in updates]
     text = "\n\n".join(lines)[:20000]
     prompt = (
         "You are helping family and friends catch up on updates about a loved one named Kory "
@@ -199,11 +254,13 @@ def howskory():
     db = get_db()
     if offset:
         rows = db.execute(
-            "SELECT id, body, created_at FROM updates WHERE created_at >= datetime('now', ?) ORDER BY created_at ASC, id ASC",
+            "SELECT id, body, created_at, date_label FROM updates WHERE created_at >= datetime('now', ?) ORDER BY created_at ASC, id ASC",
             (offset,),
         ).fetchall()
     else:
-        rows = db.execute("SELECT id, body, created_at FROM updates ORDER BY created_at ASC, id ASC").fetchall()
+        rows = db.execute(
+            "SELECT id, body, created_at, date_label FROM updates ORDER BY created_at ASC, id ASC"
+        ).fetchall()
     if not rows:
         return render_template("howskory.html", windows=WINDOWS, choice=choice, label=label, summary=None, count=0)
     key = (choice, rows[-1]["id"], len(rows))
@@ -259,7 +316,9 @@ def admin():
     if not session.get("admin"):
         return render_template("admin.html", logged_in=False, error=None)
     db = get_db()
-    updates = db.execute("SELECT id, body, created_at FROM updates ORDER BY created_at DESC, id DESC").fetchall()
+    updates = db.execute(
+        "SELECT id, body, created_at, date_label FROM updates ORDER BY created_at DESC, id DESC"
+    ).fetchall()
     subscribers = db.execute(
         "SELECT id, name, channel, contact, active, created_at FROM subscribers ORDER BY created_at DESC, id DESC"
     ).fetchall()
