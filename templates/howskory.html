@@ -4,47 +4,42 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>How's Kory?</title>
-  <style>
-    body { font-family: system-ui, sans-serif; max-width: 560px; margin: 40px auto; padding: 0 16px; color: #222; line-height: 1.5; }
-    select, button { padding: 10px; font-size: 16px; }
-    .summary { white-space: pre-wrap; background: #f6f6f6; padding: 14px; border-radius: 6px; }
-    .update { border-bottom: 1px solid #ddd; padding: 8px 0; }
-    .update small { color: #666; }
-    .update p { white-space: pre-wrap; margin: 4px 0; }
-    .note { color: #666; font-size: 14px; }
-  </style>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
-  <h1>How's Kory?</h1>
-  <h2>Missed some updates? Catch Up Here</h2>
-  <form method="get" action="{{ url_for('howskory') }}">
-    <label for="window">Show me what happened in the:</label><br>
-    <select id="window" name="window">
-      {% for key, item in windows.items() %}
-      <option value="{{ key }}" {% if choice == key %}selected{% endif %}>{{ item[0] }}</option>
-      {% endfor %}
-    </select>
-    <button type="submit">Catch me up</button>
-  </form>
+  <main class="card">
+    <h1>How's Kory?</h1>
+    <h2>Missed some updates? Catch Up Here</h2>
+    <form method="get" action="{{ url_for('howskory') }}">
+      <label for="window">Show me what happened in the:</label>
+      <select id="window" name="window">
+        {% for key, item in windows.items() %}
+        <option value="{{ key }}" {% if choice == key %}selected{% endif %}>{{ item[0] }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit">Catch me up</button>
+    </form>
 
-  {% if choice %}
-    <h3>{{ label }}</h3>
-    {% if count == 0 %}
-      <p>There are no updates in this time period.</p>
-    {% elif summary %}
-      <div class="summary">{{ summary }}</div>
-      <p class="note">This summary was written by AI from {{ count }} update{{ '' if count == 1 else 's' }} and may miss details or contain mistakes.</p>
-    {% else %}
-      <p class="note">A summary isn't available right now. Here are the updates from this period, newest first:</p>
-      {% for u in updates %}
-      <div class="update">
-        <small>{{ u['created_at']|local }}</small>
-        <p>{{ u['body'] }}</p>
-      </div>
-      {% endfor %}
+    {% if choice %}
+      <h3>{{ label }}</h3>
+      {% if count == 0 %}
+        <p>There are no updates in this time period.</p>
+      {% elif summary %}
+        <div class="summary">{{ summary }}</div>
+        <p class="note">This summary was written by AI from {{ count }} update{{ '' if count == 1 else 's' }} and may miss details or contain mistakes.</p>
+      {% else %}
+        <p class="note">A summary isn't available right now. Here are the updates from this period, newest first:</p>
+        {% for u in updates %}
+        <div class="update">
+          <small>{{ u['date_label'] or (u['created_at']|local) }}</small>
+          <p>{{ u['body'] }}</p>
+        </div>
+        {% endfor %}
+      {% endif %}
     {% endif %}
-  {% endif %}
 
-  <p><a href="{{ url_for('signup') }}">Back to sign up</a></p>
+    <hr>
+    <p class="howlink"><a href="{{ url_for('signup') }}">Back to sign up</a></p>
+  </main>
 </body>
 </html>
