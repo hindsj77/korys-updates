@@ -1,4 +1,5 @@
 import hmac
+import html
 import os
 import re
 import secrets
@@ -36,6 +37,7 @@ WINDOWS = {
     "all": ("Everything so far", None),
 }
 SUMMARY_CACHE = {}
+URL_RE = re.compile(r"(https?://[^\s<]+)")
 
 HISTORY = [
     (
@@ -183,8 +185,30 @@ def send_sms(to, body):
     twilio_send(to, f"An update on Kory: {body}\n\nReply STOP to opt out.")
 
 
+def _link_url(match):
+    url, trail = match.group(1), ""
+    while url and url[-1] in ".,;:!?)":
+        trail = url[-1] + trail
+        url = url[:-1]
+    return f'<a href="{url}">{url}</a>{trail}'
+
+
+def to_html(text):
+    escaped = html.escape(text)
+    return URL_RE.sub(_link_url, escaped).replace("\n", "<br>")
+
+
 def send_email(to, body, token, subject=None):
-    text = f"{body}\n\n---\nTo stop receiving these updates: {BASE_URL}/unsubscribe/{token}"
+    unsub_url = f"{BASE_URL}/unsubscribe/{token}"
+    text = f"{body}\n\n---\nTo stop receiving these updates, opt out here: {unsub_url}"
+    html_body = (
+        '<div style="font-family: Arial, sans-serif; font-size: 15px; line-height: 1.5;">'
+        f"{to_html(body)}"
+        '<hr style="margin-top: 24px; border: none; border-top: 1px solid #ddd;">'
+        '<p style="font-size: 13px; color: #666;">To stop receiving these updates, '
+        f'<a href="{unsub_url}">opt out here</a>.</p>'
+        "</div>"
+    )
     r = requests.post(
         "https://api.sendgrid.com/v3/mail/send",
         headers={"Authorization": f"Bearer {SENDGRID_KEY}"},
@@ -192,7 +216,11 @@ def send_email(to, body, token, subject=None):
             "personalizations": [{"to": [{"email": to}]}],
             "from": {"email": FROM_EMAIL, "name": FROM_NAME},
             "subject": subject or EMAIL_SUBJECT,
-            "content": [{"type": "text/plain", "value": text}],
+            "content": [
+                {"type": "text/plain", "value": text},
+                {"type": "text/html", "value": html_body},
+            ],
+            "tracking_settings": {"click_tracking": {"enable": False, "enable_text": False}},
         },
         timeout=15,
     )
