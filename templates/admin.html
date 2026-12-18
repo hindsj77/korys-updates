@@ -7,15 +7,21 @@
   <style>
     body { font-family: system-ui, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 16px; color: #222; }
     input[type=password] { width: 100%; padding: 10px; font-size: 16px; box-sizing: border-box; }
-    textarea { width: 100%; height: 200px; padding: 10px; font-size: 16px; box-sizing: border-box; }
+    textarea { width: 100%; height: 140px; padding: 10px; font-size: 16px; box-sizing: border-box; }
     button { margin-top: 12px; padding: 10px 18px; font-size: 16px; }
+    h2 { margin-top: 28px; font-size: 20px; }
+    .scroll-box { max-height: 800px; overflow-y: auto; border: 1px solid #ddd; border-radius: 6px; padding: 0 12px; background: #fff; }
     table { width: 100%; border-collapse: collapse; font-size: 14px; }
-    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #ddd; vertical-align: top; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #eee; vertical-align: top; }
+    th { position: sticky; top: 0; background: #fff; }
     td form { display: inline; }
     td button { margin: 0; padding: 4px 10px; font-size: 13px; }
-    .update { border-bottom: 1px solid #ddd; padding: 10px 0; }
+    .update { border-bottom: 1px solid #eee; padding: 10px 0; }
     .update small { color: #666; }
     .update p { white-space: pre-wrap; margin: 4px 0; }
+    .update form { margin: 0; }
+    .update button { margin-top: 4px; padding: 3px 10px; font-size: 13px; }
+    .note { color: #666; font-size: 14px; }
     .error { color: #b00020; }
     .result { color: #1b5e20; }
   </style>
@@ -37,6 +43,7 @@
     </form>
 
     <h2>Updates ({{ updates|length }})</h2>
+    <div class="scroll-box">
     {% if updates %}
       {% for u in updates %}
       <div class="update">
@@ -50,8 +57,28 @@
     {% else %}
       <p>No updates sent yet.</p>
     {% endif %}
+    </div>
+
+    <h2>Replies from subscribers ({{ replies|length }})</h2>
+    <p class="note">Replies to the text messages arrive here. To answer someone, text them from your own phone.</p>
+    <div class="scroll-box">
+    {% if replies %}
+      {% for r in replies %}
+      <div class="update">
+        <small>{{ r['created_at']|local }} &middot; {{ r['name'] or 'Unknown' }} ({{ r['contact'] }})</small>
+        <p>{{ r['body'] }}</p>
+        <form method="post" action="{{ url_for('delete_reply', reply_id=r['id']) }}" onsubmit="return confirm('Delete this reply?');">
+          <button type="submit">Delete</button>
+        </form>
+      </div>
+      {% endfor %}
+    {% else %}
+      <p>No replies yet.</p>
+    {% endif %}
+    </div>
 
     <h2>Subscribers ({{ subscribers|length }})</h2>
+    <div class="scroll-box" style="max-height: 420px;">
     {% if subscribers %}
     <table>
       <thead>
@@ -77,6 +104,7 @@
     {% else %}
     <p>No subscribers yet.</p>
     {% endif %}
+    </div>
 
     <form method="post" action="{{ url_for('logout') }}">
       <button type="submit">Log out</button>
