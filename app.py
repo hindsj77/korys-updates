@@ -1,3 +1,5 @@
+import base64
+import hashlib
 import hmac
 import html
 import os
@@ -9,7 +11,7 @@ from functools import wraps
 from zoneinfo import ZoneInfo
 
 import requests
-from flask import Flask, abort, g, redirect, render_template, request, session, url_for
+from flask import Flask, Response, abort, g, redirect, render_template, request, session, url_for
 
 app = Flask(__name__)
 app.secret_key = os.environ["FLASK_SECRET"]
@@ -26,6 +28,8 @@ SENDGRID_KEY = os.environ.get("SENDGRID_API_KEY", "")
 FROM_EMAIL = os.environ.get("FROM_EMAIL", "updates@kkupdates.com")
 FROM_NAME = os.environ.get("FROM_NAME", "Kory Updates")
 EMAIL_SUBJECT = os.environ.get("EMAIL_SUBJECT", "An Update on Kory")
+REPLY_TO = os.environ.get("REPLY_TO", "")
+OPT_OUT_WORDS = {"STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT"}
 CORTEX_MODEL = os.environ.get("CORTEX_MODEL", "llama3.1-70b")
 
 WINDOWS = {
@@ -110,6 +114,16 @@ def init_db():
         )
         conn.execute(
             """
+            CREATE TABLE IF NOT EXISTS replies (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                contact TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            """
             CREATE TABLE IF NOT EXISTS updates (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 body TEXT NOT NULL,
@@ -181,8 +195,40 @@ def twilio_send(to, body):
     r.raise_for_status()
 
 
+SMS_NORMALIZE = str.maketrans(
+    {"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u2026": "..."}
+)
+
+
+def split_for_sms(text, limit):
+    tokens = re.findall(r"\S+\s*", text)
+    parts, current = [], ""
+    for token in tokens:
+        while len(token) > limit:
+            if current:
+                parts.append(current.strip())
+                current = ""
+            parts.append(token[:limit].strip())
+            token = token[limit:]
+        if len(current) + len(token) > limit and current:
+            parts.append(current.strip())
+            current = ""
+        current += token
+    if current.strip():
+        parts.append(current.strip())
+    return parts
+
+
 def send_sms(to, body):
-    twilio_send(to, f"An update on Kory: {body}\n\nReply STOP to opt out.")
+    text = body.translate(SMS_NORMALIZE)
+    chunks = split_for_sms(text, 260 if text.isascii() else 100)
+    total = len(chunks)
+    for i, chunk in enumerate(chunks, 1):
+        label = "An update on Kory: " if total == 1 else f"An update on Kory ({i}/{total}): "
+        message = label + chunk
+        if i == total:
+            message += "\n\nReply STOP to opt out."
+        twilio_send(to, message)
 
 
 def _link_url(match):
@@ -221,6 +267,7 @@ def send_email(to, body, token, subject=None):
                 {"type": "text/html", "value": html_body},
             ],
             "tracking_settings": {"click_tracking": {"enable": False, "enable_text": False}},
+            **({"reply_to": {"email": REPLY_TO}} if REPLY_TO else {}),
         },
         timeout=15,
     )
@@ -384,6 +431,13 @@ def admin():
     subscribers = db.execute(
         "SELECT id, name, channel, contact, active, created_at FROM subscribers ORDER BY created_at DESC, id DESC"
     ).fetchall()
+    replies = db.execute(
+        """
+        SELECT r.id, r.contact, r.body, r.created_at,
+               (SELECT name FROM subscribers s WHERE s.contact = r.contact LIMIT 1) AS name
+        FROM replies r ORDER BY r.created_at DESC, r.id DESC
+        """
+    ).fetchall()
     return render_template(
         "admin.html",
         logged_in=True,
@@ -391,6 +445,7 @@ def admin():
         result=request.args.get("result"),
         updates=updates,
         subscribers=subscribers,
+        replies=replies,
     )
 
 
@@ -440,6 +495,41 @@ def delete_subscriber(subscriber_id):
     db.execute("DELETE FROM subscribers WHERE id = ?", (subscriber_id,))
     db.commit()
     return redirect(url_for("admin", result="Subscriber deleted."))
+
+
+def valid_twilio_signature(url, params, signature):
+    data = url + "".join(key + params[key] for key in sorted(params))
+    digest = hmac.new(TWILIO_TOKEN.encode(), data.encode(), hashlib.sha1).digest()
+    expected = base64.b64encode(digest).decode()
+    return hmac.compare_digest(expected, signature or "")
+
+
+@app.post("/twilio/inbound")
+def twilio_inbound():
+    params = request.form.to_dict()
+    if not valid_twilio_signature(f"{BASE_URL}/twilio/inbound", params, request.headers.get("X-Twilio-Signature")):
+        abort(403)
+    sender = params.get("From", "")
+    body = params.get("Body", "").strip()[:1000]
+    keyword = body.upper()
+    db = get_db()
+    if keyword in OPT_OUT_WORDS:
+        db.execute("UPDATE subscribers SET active = 0 WHERE channel = 'sms' AND contact = ?", (sender,))
+    elif keyword == "START":
+        db.execute("UPDATE subscribers SET active = 1 WHERE channel = 'sms' AND contact = ?", (sender,))
+    else:
+        db.execute("INSERT INTO replies (contact, body) VALUES (?, ?)", (sender, body))
+    db.commit()
+    return Response("<Response/>", mimetype="text/xml")
+
+
+@app.post("/admin/delete-reply/<int:reply_id>")
+@admin_required
+def delete_reply(reply_id):
+    db = get_db()
+    db.execute("DELETE FROM replies WHERE id = ?", (reply_id,))
+    db.commit()
+    return redirect(url_for("admin", result="Reply deleted."))
 
 
 @app.get("/unsubscribe/<token>")
