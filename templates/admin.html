@@ -22,6 +22,9 @@
     .update form { margin: 0; }
     .update button { margin-top: 4px; padding: 3px 10px; font-size: 13px; }
     .note { color: #666; font-size: 14px; }
+    .delivery { font-size: 13px; color: #555; margin: 4px 0; }
+    .failed { color: #b00020; }
+    details { font-size: 13px; color: #555; margin: 4px 0; }
     .error { color: #b00020; }
     .result { color: #1b5e20; }
   </style>
@@ -49,6 +52,32 @@
       <div class="update">
         <small>{{ u['date_label'] or (u['created_at']|local) }}</small>
         <p>{{ u['body'] }}</p>
+        {% if not u['date_label'] %}
+          {% set st = stats.get(u['id']) %}
+          <p class="delivery">
+            {% if u['id'] in sending %}<strong>Sending now...</strong> {% endif %}
+            {% if st %}
+              Delivered to {{ st['sent'] }}{% if st['failed'] %} &middot; <span class="failed">Failed {{ st['failed'] }}</span>{% endif %}{% if st['pending'] %} &middot; Waiting {{ st['pending'] }}{% endif %}
+            {% else %}
+              No delivery record (sent before tracking was added).
+            {% endif %}
+          </p>
+          {% if failures.get(u['id']) %}
+          <details>
+            <summary>Who failed and why</summary>
+            <ul>
+              {% for f in failures[u['id']] %}
+              <li>{{ f['name'] or 'Unknown' }} ({{ f['contact'] }}): {{ f['error'] }}</li>
+              {% endfor %}
+            </ul>
+          </details>
+          {% endif %}
+          {% if u['id'] not in sending and (not st or st['failed'] or st['pending']) %}
+          <form method="post" action="{{ url_for('resend', update_id=u['id']) }}" onsubmit="return confirm('Send this update to everyone who has not received it yet?{% if not st %} There is no record of who got it, so everyone will receive it again.{% endif %}');">
+            <button type="submit">Finish sending</button>
+          </form>
+          {% endif %}
+        {% endif %}
         <form method="post" action="{{ url_for('delete_update', update_id=u['id']) }}" onsubmit="return confirm('Delete this update? This cannot be undone.');">
           <button type="submit">Delete</button>
         </form>
