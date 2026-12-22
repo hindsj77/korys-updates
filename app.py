@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from functools import wraps
 from zoneinfo import ZoneInfo
@@ -109,6 +110,19 @@ def init_db():
                 active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE (channel, contact)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS deliveries (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                update_id INTEGER NOT NULL,
+                subscriber_id INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                error TEXT,
+                updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (update_id, subscriber_id)
             )
             """
         )
@@ -438,6 +452,27 @@ def admin():
         FROM replies r ORDER BY r.created_at DESC, r.id DESC
         """
     ).fetchall()
+    stats = {
+        row["update_id"]: row
+        for row in db.execute(
+            """
+            SELECT update_id,
+                   SUM(status = 'sent') AS sent,
+                   SUM(status = 'failed') AS failed,
+                   SUM(status = 'pending') AS pending
+            FROM deliveries GROUP BY update_id
+            """
+        ).fetchall()
+    }
+    failures = {}
+    for row in db.execute(
+        """
+        SELECT d.update_id, s.name, s.contact, d.error
+        FROM deliveries d JOIN subscribers s ON s.id = d.subscriber_id
+        WHERE d.status = 'failed' ORDER BY s.name
+        """
+    ).fetchall():
+        failures.setdefault(row["update_id"], []).append(row)
     return render_template(
         "admin.html",
         logged_in=True,
@@ -446,6 +481,9 @@ def admin():
         updates=updates,
         subscribers=subscribers,
         replies=replies,
+        stats=stats,
+        failures=failures,
+        sending=set(ACTIVE_SENDS),
     )
 
 
@@ -455,6 +493,79 @@ def logout():
     return redirect(url_for("admin"))
 
 
+ACTIVE_SENDS = set()
+SEND_LOCK = threading.Lock()
+
+
+def error_text(exc):
+    response = getattr(exc, "response", None)
+    if response is not None:
+        return f"{response.status_code}: {response.text[:250]}"
+    return str(exc)[:250]
+
+
+def deliver_update(update_id):
+    with SEND_LOCK:
+        if update_id in ACTIVE_SENDS:
+            return
+        ACTIVE_SENDS.add(update_id)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    try:
+        update = conn.execute("SELECT body FROM updates WHERE id = ?", (update_id,)).fetchone()
+        if update is None:
+            return
+        rows = conn.execute(
+            """
+            SELECT d.id, s.channel, s.contact, s.unsub_token
+            FROM deliveries d JOIN subscribers s ON s.id = d.subscriber_id
+            WHERE d.update_id = ? AND d.status != 'sent' AND s.active = 1
+            ORDER BY d.id
+            """,
+            (update_id,),
+        ).fetchall()
+        for row in rows:
+            try:
+                if row["channel"] == "sms":
+                    send_sms(row["contact"], update["body"])
+                else:
+                    send_email(row["contact"], update["body"], row["unsub_token"])
+                status, error = "sent", None
+            except Exception as exc:
+                status, error = "failed", error_text(exc)
+            conn.execute(
+                "UPDATE deliveries SET status = ?, error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (status, error, row["id"]),
+            )
+            conn.commit()
+    finally:
+        conn.close()
+        with SEND_LOCK:
+            ACTIVE_SENDS.discard(update_id)
+
+
+def queue_and_start(db, update_id):
+    """Queue every active subscriber who hasn't received this update, then send in the background."""
+    db.execute(
+        """
+        INSERT OR IGNORE INTO deliveries (update_id, subscriber_id)
+        SELECT ?, id FROM subscribers WHERE active = 1
+        """,
+        (update_id,),
+    )
+    db.commit()
+    queued = db.execute(
+        """
+        SELECT COUNT(*) FROM deliveries d JOIN subscribers s ON s.id = d.subscriber_id
+        WHERE d.update_id = ? AND d.status != 'sent' AND s.active = 1
+        """,
+        (update_id,),
+    ).fetchone()[0]
+    thread = threading.Thread(target=deliver_update, args=(update_id,), daemon=True)
+    thread.start()
+    return queued, thread
+
+
 @app.post("/admin/send")
 @admin_required
 def send():
@@ -462,26 +573,32 @@ def send():
     if not message:
         return redirect(url_for("admin"))
     db = get_db()
-    db.execute("INSERT INTO updates (body) VALUES (?)", (message,))
+    update_id = db.execute("INSERT INTO updates (body) VALUES (?)", (message,)).lastrowid
     db.commit()
-    rows = db.execute("SELECT channel, contact, unsub_token FROM subscribers WHERE active = 1").fetchall()
-    sent = failed = 0
-    for row in rows:
-        try:
-            if row["channel"] == "sms":
-                send_sms(row["contact"], message)
-            else:
-                send_email(row["contact"], message, row["unsub_token"])
-            sent += 1
-        except Exception:
-            failed += 1
-    return redirect(url_for("admin", result=f"Sent {sent}, failed {failed}."))
+    queued, _ = queue_and_start(db, update_id)
+    return redirect(
+        url_for("admin", result=f"Sending to {queued} subscribers. Refresh this page in a minute to see progress.")
+    )
+
+
+@app.post("/admin/resend/<int:update_id>")
+@admin_required
+def resend(update_id):
+    db = get_db()
+    update = db.execute("SELECT date_label FROM updates WHERE id = ?", (update_id,)).fetchone()
+    if update is None or update["date_label"]:
+        abort(404)
+    queued, _ = queue_and_start(db, update_id)
+    return redirect(
+        url_for("admin", result=f"Sending to {queued} subscribers who haven't received it. Refresh in a minute.")
+    )
 
 
 @app.post("/admin/delete-update/<int:update_id>")
 @admin_required
 def delete_update(update_id):
     db = get_db()
+    db.execute("DELETE FROM deliveries WHERE update_id = ?", (update_id,))
     db.execute("DELETE FROM updates WHERE id = ?", (update_id,))
     db.commit()
     SUMMARY_CACHE.clear()
@@ -492,6 +609,7 @@ def delete_update(update_id):
 @admin_required
 def delete_subscriber(subscriber_id):
     db = get_db()
+    db.execute("DELETE FROM deliveries WHERE subscriber_id = ?", (subscriber_id,))
     db.execute("DELETE FROM subscribers WHERE id = ?", (subscriber_id,))
     db.commit()
     return redirect(url_for("admin", result="Subscriber deleted."))
