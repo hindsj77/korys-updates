@@ -605,6 +605,20 @@ def delete_update(update_id):
     return redirect(url_for("admin", result="Update deleted."))
 
 
+@app.post("/admin/reactivate-subscriber/<int:subscriber_id>")
+@admin_required
+def reactivate_subscriber(subscriber_id):
+    db = get_db()
+    row = db.execute("SELECT channel FROM subscribers WHERE id = ?", (subscriber_id,)).fetchone()
+    if row is None:
+        abort(404)
+    if row["channel"] != "email":
+        return redirect(url_for("admin", result="Text subscribers must text START from their own phone to re-subscribe."))
+    db.execute("UPDATE subscribers SET active = 1 WHERE id = ?", (subscriber_id,))
+    db.commit()
+    return redirect(url_for("admin", result="Subscriber reactivated."))
+
+
 @app.post("/admin/delete-subscriber/<int:subscriber_id>")
 @admin_required
 def delete_subscriber(subscriber_id):
@@ -650,12 +664,17 @@ def delete_reply(reply_id):
     return redirect(url_for("admin", result="Reply deleted."))
 
 
-@app.get("/unsubscribe/<token>")
+@app.route("/unsubscribe/<token>", methods=["GET", "POST"])
 def unsubscribe(token):
     db = get_db()
-    db.execute("UPDATE subscribers SET active = 0 WHERE unsub_token = ?", (token,))
-    db.commit()
-    return "You have been unsubscribed and will no longer receive updates."
+    row = db.execute("SELECT id FROM subscribers WHERE unsub_token = ?", (token,)).fetchone()
+    if row is None:
+        abort(404)
+    if request.method == "POST":
+        db.execute("UPDATE subscribers SET active = 0 WHERE unsub_token = ?", (token,))
+        db.commit()
+        return render_template("unsubscribe.html", done=True, token=token)
+    return render_template("unsubscribe.html", done=False, token=token)
 
 
 if __name__ == "__main__":
