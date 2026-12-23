@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Unsubscribe</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <main class="card">
+    {% if done %}
+      <h1>You're unsubscribed</h1>
+      <p>You will no longer receive updates from Kory's family.</p>
+    {% else %}
+      <h1>Stop receiving updates?</h1>
+      <p>Click the button below to stop receiving updates from Kory's family.</p>
+      <form method="post" action="{{ url_for('unsubscribe', token=token) }}">
+        <button type="submit">Yes, unsubscribe me</button>
+      </form>
+    {% endif %}
+  </main>
+</body>
+</html>

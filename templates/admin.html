@@ -122,6 +122,11 @@
           <td>{{ 'Active' if s['active'] else 'Opted out' }}</td>
           <td>{{ s['created_at']|local }}</td>
           <td>
+            {% if not s['active'] and s['channel'] == 'email' %}
+            <form method="post" action="{{ url_for('reactivate_subscriber', subscriber_id=s['id']) }}" onsubmit="return confirm('Reactivate this subscriber? Only do this if they asked to be on the list again.');">
+              <button type="submit">Reactivate</button>
+            </form>
+            {% endif %}
             <form method="post" action="{{ url_for('delete_subscriber', subscriber_id=s['id']) }}" onsubmit="return confirm('Remove this subscriber? This cannot be undone.');">
               <button type="submit">Delete</button>
             </form>
